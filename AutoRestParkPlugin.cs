@@ -90,6 +90,10 @@ public class AutoRestParkPlugin : Plugin
     private int _pbTries;
     private float _pbTimer;
 
+    // 世界冻结检测（地图界面/暂停菜单：game time 不走，输入无效）
+    private ulong _lastGameTime = ulong.MaxValue;
+    private float _frozenTimer = 0f;
+
     // 停车序列
     private int _parkStage;
     private float _parkStageTime;
@@ -99,7 +103,7 @@ public class AutoRestParkPlugin : Plugin
         Id = "fishleia.autorestpark",
         Name = "baobao-7799 自动休息区停靠",
         Description = "无目的地（无任务）时自动接管方向盘油门，驶向最近的休息区或最近的加油站（哪个近去哪），并停在线内；停稳后触发游戏原生自动泊车。v1.4 支持自动点火+松手刹。",
-        Version = "1.4.0",
+        Version = "1.5.0",
         AuthorName = "baobao-7799",
         AppVersionSupport = new PluginVersionSupport { LowerBound = "2026.11.0" },
         Tags = new[] { "Driving", "AI", "Gameplay", "Navigation" }
@@ -240,6 +244,28 @@ public class AutoRestParkPlugin : Plugin
         }
 
         // 无目的地 = 没有当前任务（未接货/已送达/已取消）
+        // —— 世界冻结检测：地图/暂停界面里输入无效，别瞎按 ——
+        if (_lastGameTime == ulong.MaxValue)
+            _lastGameTime = td.time;
+        if (td.time == _lastGameTime)
+        {
+            _frozenTimer += dt;
+            if (_frozenTimer > 2f)
+            {
+                _triggerTimer = 0f;
+                _pbTries = 0;
+                _pbTimer = 0f;
+                if (_ignActive) { ReleaseIgnition(); _ignActive = false; }
+                SetStatus("待机（世界冻结/地图界面，返回驾驶位后自动继续）");
+                return;
+            }
+        }
+        else
+        {
+            _lastGameTime = td.time;
+            _frozenTimer = 0f;
+        }
+
         bool noDest = string.IsNullOrEmpty(td.configString.jobMarket) && !td.specialBool.onJob;
         bool lowFuel = td.truckBool.fuelWarning || td.truckFloat.fuel < cfg.FuelThreshold;
         bool userDriving = Math.Abs(td.truckFloat.userSteer) > 0.18f ||
@@ -293,26 +319,25 @@ public class AutoRestParkPlugin : Plugin
             _ignActive = false;
         }
 
-        // —— 松手刹 ——
+        // —— 松手刹（失败则周期性重试，不再永久放弃）——
         if (td.truckBool.parkingBrake)
         {
             _triggerTimer = 0f;
-            if (_pbTries >= 3)
-            {
-                SetStatus("待机（请手动松开手刹）");
-                return;
-            }
+            float wait = _pbTries < 3 ? 1.5f : (_pbTries < 8 ? 5f : 10f);
             if (_pbTimer <= 0f)
             {
                 _parkPulse = true; // TrueToToggle：翻一下手刹
                 _pbTries++;
-                _pbTimer = 1.5f;
+                _pbTimer = wait;
             }
             else
             {
                 _pbTimer -= dt;
             }
-            SetStatus($"松开手刹中…（{_pbTries}/3）");
+            if (_pbTries < 3)
+                SetStatus($"松开手刹中…（{_pbTries}/3）");
+            else
+                SetStatus($"松开手刹重试中…（第 {_pbTries} 次，若始终无效请手动松开）");
             return;
         }
         _pbTries = 0;
